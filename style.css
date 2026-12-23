@@ -151,3 +151,26 @@ td:last-child, th:last-child { text-align: right; }
   color: var(--texte-2); border-top: 2px solid transparent;
 }
 .nav button[aria-current="page"] { color: var(--texte); font-weight: 600; border-top-color: var(--accent); }
+
+/* Quêtes */
+h3.cat { font-size: 13px; font-weight: 600; color: var(--texte-2); margin: 12px 0 2px; }
+.quetes, .menu { list-style: none; margin: 0; padding: 0; }
+.quetes li, .menu li { border-top: 1px solid var(--grille); }
+.quetes li:first-child, .menu li:first-child { border-top: 0; }
+.quete, .menu button {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 8px 0;
+  border: 0; background: none; text-align: left; cursor: pointer;
+}
+.quete:disabled { cursor: default; color: var(--texte); }
+.quete .case {
+  flex: none; width: 24px; height: 24px; border: 2px solid var(--axe); border-radius: 6px;
+  display: grid; place-items: center; font-size: 15px; font-weight: 700; line-height: 1;
+}
+.quete[aria-pressed="true"] .case { background: var(--accent); border-color: var(--accent); color: var(--sur-accent); }
+.quete[aria-pressed="true"] .ql { color: var(--texte-2); }
+.quete .ql, .menu span { flex: 1; min-width: 0; }
+.quete .h, .menu .h { display: block; color: var(--texte-2); font-size: 12px; }
+.quete .qp { flex: none; color: var(--texte-2); font-size: 13px; font-variant-numeric: tabular-nums; }
+.btn:disabled { opacity: 0.45; cursor: default; }
+.liste .btn { min-width: 96px; color: var(--texte); border: 1px solid var(--bord); }
+.coches .sous { margin-left: 4px; }

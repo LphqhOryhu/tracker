@@ -17,7 +17,8 @@ const tri = (l) => [...l].sort((a, b) => a.d.localeCompare(b.d));
 
 const defaut = () => ({
   profil: { taille: 193, objectif: 105, debut: '2027-01-03' },
-  poids: [], tours: [], bilan: [], seance: [], fitbit: [], prep: {},
+  poids: [], tours: [], bilan: [], seance: [], fitbit: [], jeu: [], prep: {},
+  courses: { mois: null, frais: null, coche: {} },
   file: [], // saisies pas encore envoyées à la base
 });
 
@@ -133,7 +134,7 @@ const METRIQUES = {
 const SB_URL = 'https://aotgvgwnzpnmyqfqqyep.supabase.co';
 const SB_CLE = 'sb_publishable_S31o6f5WmYSWZ31vd0c7pg_2WvTMLvd'; // clé publique, protégée par les règles RLS
 const REGLAGES_D = '2000-01-01';
-const LISTES = ['poids', 'tours', 'bilan', 'seance', 'fitbit']; // les types stockés sous forme de liste datée
+const LISTES = ['poids', 'tours', 'bilan', 'seance', 'fitbit', 'jeu']; // les types stockés sous forme de liste datée
 const sb = !DEMO && window.supabase ? window.supabase.createClient(SB_URL, SB_CLE) : null;
 let session = null, enCours = false, sync = { etat: 'local', msg: '' };
 
@@ -141,13 +142,14 @@ function empiler(t, d, donnees) {
   etat.file = etat.file.filter((o) => !(o.type === t && o.d === d));
   etat.file.push({ type: t, d, donnees: donnees || {}, supprime: !donnees });
 }
-const empilerReglages = () => empiler('reglages', REGLAGES_D, { profil: etat.profil, prep: etat.prep });
+const empilerReglages = () => empiler('reglages', REGLAGES_D, { profil: etat.profil, prep: etat.prep, courses: etat.courses });
+const lireReglages = (r) => { etat.profil = r.profil; etat.prep = r.prep || {}; etat.courses = Object.assign(defaut().courses, r.courses); };
 function empilerTout(supprimer) {
   for (const t of LISTES) for (const x of etat[t]) empiler(t, x.d, supprimer ? null : x);
 }
 
 function rejouer(o) {
-  if (o.type === 'reglages') { etat.profil = o.donnees.profil; etat.prep = o.donnees.prep || {}; return; }
+  if (o.type === 'reglages') { lireReglages(o.donnees); return; }
   etat[o.type] = etat[o.type].filter((x) => x.d !== o.d);
   if (!o.supprime) etat[o.type].push(Object.assign({}, o.donnees, { d: o.d }));
 }
@@ -157,7 +159,7 @@ function appliquer(lignes) {
     etat[t] = lignes.filter((r) => r.type === t && !r.supprime).map((r) => Object.assign({}, r.donnees, { d: r.d }));
   }
   const reg = lignes.find((r) => r.type === 'reglages' && !r.supprime);
-  if (reg && reg.donnees.profil) { etat.profil = reg.donnees.profil; etat.prep = reg.donnees.prep || {}; }
+  if (reg && reg.donnees.profil) lireReglages(reg.donnees);
   for (const o of etat.file) rejouer(o); // les saisies faites pendant l'échange restent prioritaires
 }
 
@@ -191,7 +193,7 @@ async function synchroniser() {
       empilerTout(); empilerReglages(); sauver();
     } else {
       const avant = JSON.stringify(etat);
-      appliquer(lignes); sauver();
+      appliquer(lignes); cloturer(); sauver();
       if (JSON.stringify(etat) !== avant && !saisieEnCours()) rendre(false);
     }
     sync = { etat: 'ok', msg: new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) };
@@ -326,6 +328,183 @@ async function demarrerFitbit() {
   if (Date.now() - Number(localStorage.getItem('fitbit-maj') || 0) > 6 * 3600e3) syncFitbit();
 }
 
+// ---------- Quêtes ----------
+// Chaque quête validée rapporte des points : ils font monter le niveau (jamais perdu)
+// et servent de monnaie pour les récompenses. Une quête obligatoire ratée coûte la moitié de ses points.
+const CATS = { ali: 'Alimentation', spo: 'Sport', mai: 'Maison', vie: 'Équilibre', sui: 'Suivi' };
+const QUETES_JOUR = [
+  { id: 'ali:proteines', l: 'Protéines à chaque repas', p: 10 },
+  { id: 'ali:legumes', l: 'Légumes midi et soir', p: 10 },
+  { id: 'ali:grignotage', l: 'Pas de grignotage', p: 10 },
+  { id: 'ali:eau', l: '2 litres d\'eau', p: 5 },
+  { id: 'ali:liquide', l: 'Zéro calorie liquide', p: 5, jours: [1, 2, 3, 4, 5] },
+  { id: 'spo:marche', l: 'Marche de 20 min le midi', p: 10, jours: [1, 2, 3, 4, 5] },
+  { id: 'spo:seance', l: (js) => SEMAINE[js].t, p: 25, jours: [0, 1, 2, 4, 5] },
+  { id: 'spo:bonus', l: (js) => (js === 3 ? 'Entraînement à Bourg-Achard' : 'Balade de 45 min'), p: 15, jours: [3, 6], bonus: true },
+  { id: 'mai:vaisselle', l: 'Vaisselle du jour', p: 5 },
+  { id: 'mai:rangement', l: 'Rangement 10 min', p: 5 },
+  // Validée par Fitbit quand la nuit est connue, à la main sinon.
+  { id: 'vie:sommeil', l: 'Nuit de 7 h ou plus', p: 10, auto: (d) => { const f = etat.fitbit.find((x) => x.d === d); return f && f.sommeil != null ? f.sommeil >= 7 : null; } },
+  { id: 'vie:couple', l: 'Un moment à deux sans écran', p: 10, bonus: true },
+  { id: 'sui:pesee', l: 'Pesée du matin', p: 5, jours: [0, 3, 5], aller: 'poids', auto: (d) => etat.poids.some((x) => x.d === d) },
+  { id: 'sui:confiance', l: 'Noter ma confiance après le volley', p: 5, jours: [1, 4, 5], aller: 'seance', auto: (d) => etat.seance.some((x) => x.d === d && x.confiance) },
+];
+const QUETES_SEMAINE = [
+  { id: 'mai:lessive', l: 'Lessive lancée, étendue et rangée', p: 20 },
+  { id: 'mai:aspirateur', l: 'Aspirateur et sols', p: 20 },
+  { id: 'ali:cuisine', l: 'Cuisiner en avance (riz, pâtes, poulet)', p: 20 },
+];
+const RECOMPENSES = [
+  { id: 'wow', l: '1 heure de WoW', c: 60 },
+  { id: 'wow-soiree', l: 'Soirée WoW complète', c: 200 },
+  { id: 'repas', l: 'Repas plaisir', c: 250 },
+  { id: 'sortie', l: 'Sortie ou resto à deux', c: 400 },
+];
+const TITRES = [[1, 'Remplaçant'], [3, 'Joueur de loisir'], [6, 'Titulaire'], [10, 'Pointu en devenir'], [15, 'Attaquant'], [20, 'Pointu confirmé'], [30, 'Terreur du filet']];
+const BONUS_PARFAIT = 20, POINTS_COURSES = 20;
+const seuil = (n) => 50 * n * (n - 1); // points cumulés pour atteindre le niveau n
+
+const decalerJour = (d, n) => { const x = date(d); x.setDate(x.getDate() + n); return iso(x); };
+const lundi = (d) => decalerJour(d, -((date(d).getDay() + 6) % 7));
+
+// Copie modifiable de la journée de jeu d'une date.
+function jourJeu(d) {
+  const e = etat.jeu.find((x) => x.d === d);
+  return Object.assign({ d, faites: {}, achats: [] }, e ? JSON.parse(JSON.stringify(e)) : {});
+}
+function ecrireJeu(e) { etat.jeu = etat.jeu.filter((x) => x.d !== e.d).concat(e); empiler('jeu', e.d, e); }
+
+function quetesDu(d) {
+  const js = date(d).getDay();
+  return QUETES_JOUR.filter((q) => !q.jours || q.jours.includes(js))
+    .map((q) => Object.assign({}, q, { l: typeof q.l === 'function' ? q.l(js) : q.l, etatAuto: q.auto ? q.auto(d) : null }));
+}
+
+// Applique les validations automatiques et le bonus de journée parfaite. Renvoie vrai si la journée a changé.
+function majJour(e) {
+  const avant = JSON.stringify(e.faites), qs = quetesDu(e.d);
+  for (const q of qs) {
+    if (q.etatAuto === true) e.faites[q.id] = q.p;
+    else if (q.etatAuto === false) delete e.faites[q.id];
+  }
+  if (qs.filter((q) => !q.bonus).every((q) => e.faites[q.id])) e.faites['bonus:parfait'] = BONUS_PARFAIT;
+  else delete e.faites['bonus:parfait'];
+  return JSON.stringify(e.faites) !== avant;
+}
+
+function bilanJeu() {
+  let xp = 0, sorties = 0;
+  const cat = {};
+  for (const e of etat.jeu) {
+    for (const [id, p] of Object.entries(e.faites || {})) { xp += p; const c = id.split(':')[0]; cat[c] = (cat[c] || 0) + p; }
+    sorties += (e.perte || 0) + (e.achats || []).reduce((t, a) => t + a.c, 0);
+  }
+  let niveau = 1;
+  while (xp >= seuil(niveau + 1)) niveau++;
+  return { xp, pieces: Math.max(0, xp - sorties), cat, niveau, titre: TITRES.filter(([n]) => n <= niveau).pop()[1] };
+}
+
+// Clôt les journées passées : validations automatiques, puis pénalité des quêtes obligatoires ratées.
+// Aucune pénalité avant la date de début du plan, et jamais plus que les points disponibles.
+function cloturer() {
+  if (!etat.jeu.length) return false;
+  const auj = aujourdhui();
+  let change = false;
+  for (let d = tri(etat.jeu)[0].d, garde = 0; d < auj && garde < 400; d = decalerJour(d, 1), garde++) {
+    const e = jourJeu(d);
+    if (e.clos) continue;
+    majJour(e);
+    let perte = 0;
+    if (d >= etat.profil.debut) for (const q of quetesDu(d)) if (!q.bonus && !e.faites[q.id]) perte += Math.ceil(q.p / 2);
+    e.clos = true; e.perte = 0;
+    ecrireJeu(e);
+    e.perte = Math.min(perte, bilanJeu().pieces);
+    ecrireJeu(e);
+    change = true;
+  }
+  return change;
+}
+
+function serie() {
+  let n = 0;
+  const auj = aujourdhui(), parfait = (d) => !!(etat.jeu.find((x) => x.d === d) || { faites: {} }).faites['bonus:parfait'];
+  for (let d = decalerJour(auj, -1); parfait(d); d = decalerJour(d, -1)) n++;
+  return n + (parfait(auj) ? 1 : 0);
+}
+
+// Jour de la semaine en cours où une quête hebdomadaire a été validée, ou null.
+function faiteCetteSemaine(id) {
+  const debut = lundi(aujourdhui());
+  const e = etat.jeu.find((x) => x.d >= debut && x.faites && x.faites[id]);
+  return e ? e.d : null;
+}
+
+function basculerQuete(id) {
+  const auj = aujourdhui(), e = jourJeu(auj);
+  const q = quetesDu(auj).find((x) => x.id === id) || QUETES_SEMAINE.find((x) => x.id === id);
+  if (!q) return;
+  if (e.faites[id]) delete e.faites[id]; else e.faites[id] = q.p;
+  majJour(e); ecrireJeu(e); sauver(); rendre(false); synchroniser();
+}
+
+function acheter(id) {
+  const r = RECOMPENSES.find((x) => x.id === id);
+  if (!r || bilanJeu().pieces < r.c || !confirm(`Dépenser ${r.c} points pour « ${r.l} » ?`)) return;
+  const e = jourJeu(aujourdhui());
+  e.achats.push({ id: r.id, c: r.c });
+  ecrireJeu(e); sauver(); rendre(false); synchroniser();
+}
+
+function remplirDemoJeu() {
+  for (let j = 12; j >= 1; j--) {
+    const e = jourJeu(decalerJour(aujourdhui(), -j));
+    for (const q of quetesDu(e.d)) if ((j + q.p) % 5) e.faites[q.id] = q.p;
+    majJour(e); e.clos = true; e.perte = j % 3 ? 5 : 0;
+    etat.jeu.push(e);
+  }
+}
+
+// ---------- Courses ----------
+const COURSES = {
+  mois: [
+    ['Flocons d\'avoine', '2,5 kg'], ['Riz', '4 kg'], ['Pâtes', '4 kg'],
+    ['Purée ou pulpe de tomate (briques de 500 g)', '12'], ['Thon au naturel', '12 boîtes'],
+    ['Sardines ou maquereaux', '8 boîtes'], ['Lentilles ou pois chiches', '8 boîtes'],
+    ['Légumes en conserve', '8 boîtes'], ['Légumes surgelés nature', '6 kg'],
+    ['Steaks hachés 5 % surgelés', '1 boîte de 10'], ['Blancs de poulet', '1,2 kg'],
+    ['Huile d\'olive', '1 litre'], ['Amandes, noix ou cacahuètes nature', '1 kg'],
+    ['Oignons, ail, herbes, épices', 'selon le stock'],
+  ],
+  frais: [
+    ['Skyr nature (pots de 450 g)', '9 ou 10'], ['Fromage blanc nature (pots de 1 kg)', '3'],
+    ['Œufs', '12 à 18'], ['Jambon blanc (paquets de 4 tranches)', '2'], ['Fromage râpé', '1 sachet de 200 g'],
+    ['Bananes, dont la moitié vertes', '7 ou 8'], ['Pommes ou clémentines', '2 kg'],
+  ],
+};
+const RYTHME = { mois: 30, frais: 14 };
+
+// Quelle course est à faire aujourd'hui, et le texte du rappel.
+function rappelCourses() {
+  const auj = aujourdhui(), c = etat.courses;
+  const depuis = (d) => (d ? Math.round((date(auj) - date(d)) / JOUR) : null);
+  const jm = depuis(c.mois), jf = depuis(c.frais);
+  if (jm == null) return { du: 'mois', txt: 'Grosse course du mois à faire avant le début du plan.' };
+  if (jm >= RYTHME.mois) return { du: 'mois', txt: `Grosse course du mois à refaire : la dernière date de ${jm} jours.` };
+  if (jf >= RYTHME.frais) return { du: 'frais', txt: `Course de frais à faire : la dernière date de ${jf} jours.` };
+  return { du: null, txt: `Prochaine course de frais le ${fr(decalerJour(c.frais, RYTHME.frais))}, prochaine grosse course le ${fr(decalerJour(c.mois, RYTHME.mois))}.` };
+}
+
+function finirCourse(quoi) {
+  const auj = aujourdhui(), c = etat.courses;
+  if (!confirm(quoi === 'mois' ? 'Valider la grosse course du mois (frais compris) ?' : 'Valider la course de frais ?')) return;
+  c.frais = auj;
+  if (quoi === 'mois') { c.mois = auj; c.coche = {}; }
+  else for (const k of Object.keys(c.coche)) if (k[0] === 'f') delete c.coche[k];
+  const e = jourJeu(auj);
+  e.faites['mai:courses'] = POINTS_COURSES;
+  ecrireJeu(e); empilerReglages(); sauver(); rendre(false); synchroniser();
+}
+
 // ---------- Graphique ----------
 function pasRond(r) {
   const p = Math.pow(10, Math.floor(Math.log10(r)));
@@ -422,6 +601,13 @@ const VUES = {
       <div class="actions"><button class="btn principal" data-aller="poids">Saisir mon poids</button>
       <button class="btn" data-aller="seance">Noter ma séance</button></div></section>`;
 
+    const bj = bilanJeu(), qj = quetesDu(auj), ej = jourJeu(auj), rc = rappelCourses();
+    h += `<section class="carte"><h2>Niveau ${bj.niveau} · ${esc(bj.titre)}</h2>
+      <p class="sous">${qj.filter((q) => ej.faites[q.id]).length} quêtes du jour validées sur ${qj.length} · ${nb(bj.pieces, 0)} points à dépenser</p>
+      <div class="actions"><button class="btn" data-onglet="quetes">Voir mes quêtes</button></div></section>`;
+    if (rc.du) h += `<section class="carte"><h2>Rappel courses</h2><p>${esc(rc.txt)}</p>
+      <div class="actions"><button class="btn" data-onglet="courses">Ouvrir la liste</button></div></section>`;
+
     if (avant > 0) {
       const faits = PREP.filter(([k]) => etat.prep[k]).length;
       h += `<section class="carte"><h2>Préparation : début du plan dans ${avant} jour${avant > 1 ? 's' : ''}</h2>
@@ -501,6 +687,82 @@ const VUES = {
       <section class="carte"><h2>Fréquence des mesures</h2><ul class="puces"><li>Poids : 2 ou 3 fois par semaine, le matin.</li><li>Tours de taille et de hanches : toutes les 2 semaines.</li><li>Bilan complet : le premier week-end du mois.</li><li>Confiance en attaque : après chaque séance de volley.</li></ul></section>`;
   },
 
+  quetes() {
+    const auj = aujourdhui(), e = jourJeu(auj);
+    if (majJour(e) || !etat.jeu.some((x) => x.d === auj)) { ecrireJeu(e); sauver(); setTimeout(synchroniser, 0); }
+    const b = bilanJeu(), bas = seuil(b.niveau), haut = seuil(b.niveau + 1), sr = serie();
+    const ligne = (q, fait, o = {}) => `<li><button class="quete" ${o.attr || `data-quete="${q.id}"`} aria-pressed="${!!fait}" ${o.verrou ? 'disabled' : ''}>
+      <span class="case" aria-hidden="true">${fait ? '✓' : ''}</span>
+      <span class="ql">${esc(q.l)}${o.info ? `<span class="h">${esc(o.info)}</span>` : ''}</span>
+      <span class="qp">+${q.p}</span></button></li>`;
+
+    let h = `<section class="carte"><h2>Niveau ${b.niveau} · ${esc(b.titre)}</h2>
+      <div class="jauge" role="img" aria-label="Progression vers le niveau ${b.niveau + 1}"><i style="width:${(b.xp - bas) / (haut - bas) * 100}%"></i></div>
+      <p class="sous">${nb(b.xp, 0)} points gagnés · niveau ${b.niveau + 1} à ${nb(haut, 0)}</p>
+      <div class="tuiles" style="margin-top:10px">
+        <div class="tuile"><div class="nom">Points à dépenser</div><div class="val">${nb(b.pieces, 0)}</div></div>
+        <div class="tuile"><div class="nom">Journées parfaites d'affilée</div><div class="val">${sr}</div></div>
+      </div></section>`;
+
+    const hier = etat.jeu.find((x) => x.d === decalerJour(auj, -1));
+    if (hier && hier.clos) {
+      const gain = Object.values(hier.faites || {}).reduce((t, p) => t + p, 0);
+      h += `<section class="carte"><h2>Bilan d'hier</h2><p class="sous">${gain} points gagnés${hier.perte ? ` · ${hier.perte} points perdus pour les quêtes ratées` : ' · aucune pénalité'}${hier.faites['bonus:parfait'] ? ' · journée parfaite' : ''}</p></section>`;
+    }
+
+    const qs = quetesDu(auj);
+    h += `<section class="carte"><h2>Quêtes du jour</h2><p class="sous">${auj < etat.profil.debut
+      ? `Échauffement : aucune pénalité avant le ${fr(etat.profil.debut)}.`
+      : 'Une quête obligatoire ratée coûte la moitié de ses points.'} Toutes les obligatoires validées : +${BONUS_PARFAIT}.</p>`;
+    for (const [c, nom] of Object.entries(CATS)) {
+      const lot = qs.filter((q) => q.id.startsWith(c + ':'));
+      if (!lot.length) continue;
+      h += `<h3 class="cat">${nom}</h3><ul class="quetes">` + lot.map((q) => {
+        const fait = !!e.faites[q.id];
+        if (q.aller) return ligne(q, fait, { attr: `data-aller="${q.aller}"`, info: fait ? 'Validée par ta saisie' : 'Se valide en faisant la saisie' });
+        if (q.etatAuto != null) return ligne(q, fait, { verrou: true, info: 'Validée par Fitbit' });
+        return ligne(q, fait, { info: q.bonus ? 'Bonus, sans pénalité' : q.auto ? 'Pas de donnée Fitbit, à valider à la main' : '' });
+      }).join('') + '</ul>';
+    }
+    h += '</section>';
+
+    h += '<section class="carte"><h2>Quêtes de la semaine</h2><p class="sous">À faire une fois entre lundi et dimanche, sans pénalité.</p><ul class="quetes">'
+      + QUETES_SEMAINE.map((q) => {
+        const jour = faiteCetteSemaine(q.id);
+        return ligne(q, !!jour, jour && jour !== auj ? { verrou: true, info: `Validée ${fr(jour, true)}` } : {});
+      }).join('') + '</ul></section>';
+
+    h += '<section class="carte"><h2>Récompenses</h2><ul class="liste">'
+      + RECOMPENSES.map((r) => `<li><span class="v">${esc(r.l)}</span><button class="btn" data-achat="${r.id}" ${b.pieces < r.c ? 'disabled' : ''}>${r.c} points</button></li>`).join('')
+      + '</ul></section>';
+
+    h += '<section class="carte"><h2>Points par domaine</h2><ul class="liste">'
+      + Object.entries(CATS).map(([c, nom]) => `<li><span class="v">${nom}</span><span class="d">${nb(b.cat[c] || 0, 0)}</span></li>`).join('')
+      + '</ul></section>';
+    vue.innerHTML = h;
+  },
+
+  courses() {
+    const rc = rappelCourses(), c = etat.courses;
+    const bloc = (cle, prefixe) => '<ul class="coches">' + COURSES[cle].map(([l, q], i) => `<li><label><input type="checkbox" data-course="${prefixe}${i}" ${c.coche[prefixe + i] ? 'checked' : ''}><span>${esc(l)} <span class="sous">${esc(q)}</span></span></label></li>`).join('') + '</ul>';
+    vue.innerHTML = `<section class="carte"><h2>${rc.du ? 'À faire' : 'Rien à acheter pour l\'instant'}</h2><p>${esc(rc.txt)}</p>
+        <p class="sous" style="margin-top:6px">Une course validée rapporte ${POINTS_COURSES} points.</p></section>
+      <section class="carte"><h2>Frais, toutes les 2 semaines</h2>${bloc('frais', 'f')}
+        <div class="actions"><button class="btn ${rc.du === 'frais' ? 'principal' : ''}" data-act="course-frais">Course de frais terminée</button></div></section>
+      <section class="carte"><h2>Grosse course du mois</h2><p class="sous">À prendre avec la liste de frais ci-dessus.</p>${bloc('mois', 'm')}
+        <div class="actions"><button class="btn ${rc.du === 'mois' ? 'principal' : ''}" data-act="course-mois">Grosse course terminée</button></div></section>
+      <section class="carte"><h2>Péremption</h2><ul class="puces"><li>Skyr et fromage blanc : au moins 15 jours de date.</li><li>Bananes : en racheter quelques-unes en cours de quinzaine.</li><li>Jambon : un paquet ouvert par semaine.</li><li>Poulet frais : à congeler le jour même en portions de 150 g.</li></ul></section>`;
+  },
+
+  plus() {
+    const rc = rappelCourses();
+    vue.innerHTML = `<section class="carte"><ul class="menu">
+      <li><button data-onglet="courses"><span>Courses<span class="h">${esc(rc.du ? rc.txt : 'Liste du mois et rappel')}</span></span></button></li>
+      <li><button data-onglet="planning"><span>Planning<span class="h">Semaine type, renfo, alimentation</span></span></button></li>
+      <li><button data-onglet="donnees"><span>Données<span class="h">Profil, compte, Fitbit, sauvegarde</span></span></button></li>
+    </ul></section>`;
+  },
+
   donnees() {
     const p = etat.profil;
     vue.innerHTML = `<section class="carte"><h2>Profil</h2><form id="profil"><div class="champs">
@@ -545,7 +807,7 @@ function resume(x) {
 function rendre(haut = true) {
   VUES[onglet]();
   for (const b of document.querySelectorAll('.nav button')) {
-    if (b.dataset.onglet === onglet) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    if (b.dataset.onglet === (['planning', 'courses', 'donnees'].includes(onglet) ? 'plus' : onglet)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   }
   if (haut) window.scrollTo(0, 0);
 }
@@ -564,6 +826,10 @@ document.addEventListener('click', (ev) => {
       empiler(type, d.suppr, null); sauver(); rendre(false); synchroniser();
     }
   }
+  else if (d.quete) basculerQuete(d.quete);
+  else if (d.achat) acheter(d.achat);
+  else if (d.act === 'course-mois') finirCourse('mois');
+  else if (d.act === 'course-frais') finirCourse('frais');
   else if (d.act === 'sync') synchroniser();
   else if (d.act === 'fitbit-connecter') connecterFitbit();
   else if (d.act === 'fitbit-sync') syncFitbit();
@@ -590,6 +856,7 @@ document.addEventListener('click', (ev) => {
 document.addEventListener('change', (ev) => {
   const c = ev.target;
   if (c.id === 'choix') { metrique = c.value; rendre(); }
+  else if (c.dataset.course) { etat.courses.coche[c.dataset.course] = c.checked; empilerReglages(); sauver(); synchroniser(); }
   else if (c.dataset.prep) { etat.prep[c.dataset.prep] = c.checked; empilerReglages(); sauver(); rendre(false); synchroniser(); }
   else if (c.id === 'fichier' && c.files[0]) {
     c.files[0].text().then((txt) => {
@@ -641,7 +908,7 @@ if (sb) {
     majBadge();
     if (onglet === 'donnees' && evenement !== 'TOKEN_REFRESHED') rendre(false);
     if (s) setTimeout(() => { synchroniser(); demarrerFitbit(); }, 0); // jamais d'appel à la base dans ce rappel lui-même
-    else fitbit.demarre = false;
+    else { fitbit.demarre = false; if (cloturer()) { sauver(); rendre(false); } } // sans compte, la clôture se fait en local
   });
   window.addEventListener('online', synchroniser);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) synchroniser(); });
@@ -655,5 +922,6 @@ window.addEventListener('resize', () => {
 // Un lien comme index.html#courbes ouvre directement un onglet.
 if (location.hash.slice(1) in VUES) onglet = location.hash.slice(1);
 majBadge();
+if (DEMO) remplirDemoJeu();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
 rendre();

@@ -29,10 +29,9 @@ grant select, insert, update, delete on public.entrees to authenticated;
 
 -- ---------- Ajout Fitbit ----------
 
--- Nouveau type 'fitbit' : une ligne par jour avec pas, sommeil et fréquence cardiaque au repos.
+-- La liste des types n'est plus contrôlée par la base : l'app en ajoute au fil des versions
+-- ('fitbit' pour les données quotidiennes Fitbit, 'jeu' pour les quêtes et récompenses).
 alter table public.entrees drop constraint if exists entrees_type_check;
-alter table public.entrees add constraint entrees_type_check
-  check (type in ('poids', 'tours', 'bilan', 'seance', 'reglages', 'fitbit'));
 
 -- Autorisation Google de chaque utilisateur, lue par la fonction serveur "fitbit".
 create table if not exists public.jetons_google (
