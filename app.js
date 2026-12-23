@@ -17,7 +17,7 @@ const tri = (l) => [...l].sort((a, b) => a.d.localeCompare(b.d));
 
 const defaut = () => ({
   profil: { taille: 193, objectif: 105, debut: '2027-01-03' },
-  poids: [], tours: [], bilan: [], seance: [], prep: {},
+  poids: [], tours: [], bilan: [], seance: [], fitbit: [], prep: {},
   file: [], // saisies pas encore envoyées à la base
 });
 
@@ -110,6 +110,8 @@ function moyenne7() {
 
 const champ = (src, f) => () => tri(etat[src]).map((x) => ({ d: x.d, v: typeof f === 'string' ? x[f] : f(x) })).filter((p) => p.v != null && !Number.isNaN(p.v));
 
+const fitbitOuBilan = (k) => () => (etat.fitbit.some((x) => x[k] != null) ? champ('fitbit', k)() : champ('bilan', k)());
+
 const METRIQUES = {
   poids: { l: 'Poids', u: 'kg', serie: moyenne7 },
   taille: { l: 'Tour de taille', u: 'cm', serie: champ('tours', 'taille') },
@@ -120,9 +122,9 @@ const METRIQUES = {
   gainage: { l: 'Gainage max', u: 's', serie: champ('bilan', 'gainage') },
   squats: { l: 'Squats en 60 s', u: '', serie: champ('bilan', 'squats') },
   confiance: { l: 'Confiance en attaque', u: '/10', serie: champ('seance', 'confiance') },
-  fc: { l: 'FC au repos', u: 'bpm', serie: champ('bilan', 'fc') },
-  pas: { l: 'Pas par jour', u: '', serie: champ('bilan', 'pas') },
-  sommeil: { l: 'Sommeil', u: 'h', serie: champ('bilan', 'sommeil') },
+  fc: { l: 'FC au repos', u: 'bpm', serie: fitbitOuBilan('fc') },
+  pas: { l: 'Pas par jour', u: '', serie: fitbitOuBilan('pas') },
+  sommeil: { l: 'Sommeil', u: 'h', serie: fitbitOuBilan('sommeil') },
 };
 
 // ---------- Synchronisation (Supabase) ----------
@@ -131,6 +133,7 @@ const METRIQUES = {
 const SB_URL = 'https://aotgvgwnzpnmyqfqqyep.supabase.co';
 const SB_CLE = 'sb_publishable_S31o6f5WmYSWZ31vd0c7pg_2WvTMLvd'; // clé publique, protégée par les règles RLS
 const REGLAGES_D = '2000-01-01';
+const LISTES = ['poids', 'tours', 'bilan', 'seance', 'fitbit']; // les types stockés sous forme de liste datée
 const sb = !DEMO && window.supabase ? window.supabase.createClient(SB_URL, SB_CLE) : null;
 let session = null, enCours = false, sync = { etat: 'local', msg: '' };
 
@@ -140,7 +143,7 @@ function empiler(t, d, donnees) {
 }
 const empilerReglages = () => empiler('reglages', REGLAGES_D, { profil: etat.profil, prep: etat.prep });
 function empilerTout(supprimer) {
-  for (const t of Object.keys(TYPES)) for (const x of etat[t]) empiler(t, x.d, supprimer ? null : x);
+  for (const t of LISTES) for (const x of etat[t]) empiler(t, x.d, supprimer ? null : x);
 }
 
 function rejouer(o) {
@@ -150,7 +153,7 @@ function rejouer(o) {
 }
 
 function appliquer(lignes) {
-  for (const t of Object.keys(TYPES)) {
+  for (const t of LISTES) {
     etat[t] = lignes.filter((r) => r.type === t && !r.supprime).map((r) => Object.assign({}, r.donnees, { d: r.d }));
   }
   const reg = lignes.find((r) => r.type === 'reglages' && !r.supprime);
@@ -182,7 +185,7 @@ async function synchroniser() {
       lignes.push(...data);
       if (data.length < 1000) break;
     }
-    const enLocal = Object.keys(TYPES).reduce((n, t) => n + etat[t].length, 0);
+    const enLocal = LISTES.reduce((n, t) => n + etat[t].length, 0);
     if (!lignes.length && enLocal && !etat.file.length) {
       // Première connexion avec des saisies déjà faites sur ce téléphone : on les envoie.
       empilerTout(); empilerReglages(); sauver();
@@ -219,6 +222,108 @@ function majBadge() {
     : n ? `${n} en attente` : 'Synchronisé';
   const e = document.getElementById('etat-sync');
   if (e) e.textContent = texteSync();
+}
+
+// ---------- Fitbit (Google Health API, via la fonction serveur "fitbit") ----------
+const fitbit = { connecte: localStorage.getItem('fitbit-connecte') === '1', enCours: false, msg: '', demarre: false };
+
+// Retour de l'écran d'autorisation Google : ?code=...&state=... dans l'adresse.
+const retour = new URLSearchParams(location.search);
+let codeGoogle = null;
+if (retour.has('state') && (retour.has('code') || retour.has('error'))) {
+  if (retour.get('state') !== sessionStorage.getItem('oauth-etat')) fitbit.msg = 'Retour Google inattendu, recommence la connexion.';
+  else if (retour.has('error')) fitbit.msg = 'Autorisation Google refusée.';
+  else codeGoogle = retour.get('code');
+  sessionStorage.removeItem('oauth-etat');
+  history.replaceState(null, '', location.pathname + '#donnees');
+}
+
+async function fonction(corps) {
+  const { data, error } = await sb.functions.invoke('fitbit', { body: corps });
+  if (error) throw error;
+  if (data.erreur) throw new Error(data.erreur);
+  return data;
+}
+
+function fixerFitbit(connecte) {
+  fitbit.connecte = connecte;
+  if (connecte) localStorage.setItem('fitbit-connecte', '1'); else localStorage.removeItem('fitbit-connecte');
+}
+
+function majFitbit(redessiner) {
+  if (onglet === 'donnees' && redessiner && !saisieEnCours()) { rendre(false); return; }
+  const e = document.getElementById('etat-fitbit');
+  if (e) e.textContent = fitbit.enCours ? 'Récupération en cours…' : fitbit.msg;
+}
+
+async function connecterFitbit() {
+  try {
+    const etatOauth = crypto.randomUUID();
+    sessionStorage.setItem('oauth-etat', etatOauth);
+    location.href = (await fonction({ action: 'url', etat: etatOauth })).url;
+  } catch (e) { fitbit.msg = `Erreur : ${e.message}`; majFitbit(); }
+}
+
+async function deconnecterFitbit() {
+  try { await fonction({ action: 'deconnecter' }); fixerFitbit(false); fitbit.msg = ''; }
+  catch (e) { fitbit.msg = `Erreur : ${e.message}`; }
+  majFitbit(true);
+}
+
+async function syncFitbit() {
+  if (!sb || !session || !fitbit.connecte || fitbit.enCours) return;
+  fitbit.enCours = true; majFitbit();
+  let change = 0;
+  try {
+    const r = await fonction({ action: 'sync', jours: 35 });
+    for (const [d, j] of Object.entries(r.jours || {})) {
+      const a = etat.fitbit.find((x) => x.d === d) || {};
+      if (a.pas === j.pas && a.sommeil === j.sommeil && a.fc === j.fc) continue;
+      const neuf = Object.assign({ d }, j);
+      etat.fitbit = etat.fitbit.filter((x) => x.d !== d).concat(neuf);
+      empiler('fitbit', d, neuf); change++;
+    }
+    // Une pesée saisie à la main n'est jamais écrasée par celle de la balance.
+    for (const [d, v] of Object.entries(r.poids || {})) {
+      const a = etat.poids.find((x) => x.d === d);
+      if (a && (a.src !== 'fitbit' || a.v === v)) continue;
+      const neuf = { d, v, src: 'fitbit' };
+      etat.poids = etat.poids.filter((x) => x.d !== d).concat(neuf);
+      empiler('poids', d, neuf); change++;
+    }
+    localStorage.setItem('fitbit-maj', String(Date.now()));
+    const rates = Object.entries(r.erreurs || {}).map(([k, m]) => `${k} (${m})`);
+    const heure = new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+    fitbit.msg = `Dernière récupération à ${heure} : ${change} jour${change > 1 ? 's' : ''} mis à jour.`
+      + (rates.length ? ` Non récupéré : ${rates.join(', ')}.` : '');
+  } catch (e) {
+    if (e.message === 'reconnexion') { fixerFitbit(false); fitbit.msg = 'Autorisation Google expirée, reconnecte Fitbit.'; }
+    else fitbit.msg = `Erreur : ${e.message}`;
+  } finally {
+    fitbit.enCours = false;
+    if (change) { sauver(); synchroniser(); }
+    if (change && onglet !== 'donnees' && !saisieEnCours()) rendre(false);
+    majFitbit(true);
+  }
+}
+
+// À l'ouverture de session : terminer une connexion Google en cours, puis récupérer les données si elles datent.
+async function demarrerFitbit() {
+  if (fitbit.demarre) return;
+  fitbit.demarre = true;
+  try {
+    if (codeGoogle) {
+      await fonction({ action: 'echanger', code: codeGoogle });
+      codeGoogle = null; fixerFitbit(true); localStorage.removeItem('fitbit-maj');
+    } else {
+      fixerFitbit((await fonction({ action: 'etat' })).connecte);
+    }
+  } catch (e) {
+    // Fonction serveur absente ou hors ligne : on garde le dernier état connu.
+    if (codeGoogle) fitbit.msg = `Connexion Fitbit impossible : ${e.message}`;
+  }
+  majFitbit(true);
+  if (Date.now() - Number(localStorage.getItem('fitbit-maj') || 0) > 6 * 3600e3) syncFitbit();
 }
 
 // ---------- Graphique ----------
@@ -417,7 +522,14 @@ const VUES = {
         <button class="btn" data-act="import">Importer</button>
         <button class="btn danger" data-act="vider">Tout effacer</button></div>
         <input type="file" id="fichier" accept="application/json,.json" hidden></section>
-      <section class="carte"><h2>Fitbit</h2><p class="sous">La synchronisation automatique (poids, pas, sommeil) n'est pas encore branchée. En attendant, recopie les valeurs dans l'onglet Saisie.</p></section>`;
+      <section class="carte"><h2>Fitbit</h2>${!sb ? '<p class="sous">Désactivé dans ce mode.</p>'
+        : !session ? '<p class="sous">Connecte-toi d\'abord à ton compte ci-dessus.</p>'
+        : !fitbit.connecte ? `<p class="sous">Récupère automatiquement tes pesées, tes pas, ton sommeil et ta fréquence cardiaque au repos.</p>
+        <p class="sous" id="etat-fitbit">${esc(fitbit.msg)}</p>
+        <div class="actions"><button class="btn principal" data-act="fitbit-connecter">Connecter Fitbit</button></div>`
+        : `<p>Fitbit connecté</p><p class="sous" id="etat-fitbit">${esc(fitbit.enCours ? 'Récupération en cours…' : fitbit.msg)}</p>
+        <div class="actions"><button class="btn" data-act="fitbit-sync">Récupérer maintenant</button>
+        <button class="btn" data-act="fitbit-deconnecter">Déconnecter Fitbit</button></div>`}</section>`;
   },
 };
 
@@ -425,6 +537,7 @@ function resume(x) {
   if (type === 'seance') return esc([x.type, x.confiance ? `confiance ${x.confiance}/10` : '', x.note || ''].filter(Boolean).join(' · '));
   const morceaux = TYPES[type].champs.filter((c) => x[c.k] != null).map((c) => (type === 'poids' ? '' : c.l + ' ') + nb(x[c.k]) + (c.u ? ' ' + c.u : ''));
   if (type === 'tours' && navy(x) != null) morceaux.push(`masse grasse ${nb(navy(x))} %`);
+  if (x.src === 'fitbit') morceaux.push('balance Fitbit');
   return esc(morceaux.join(' · '));
 }
 
@@ -451,6 +564,9 @@ document.addEventListener('click', (ev) => {
     }
   }
   else if (d.act === 'sync') synchroniser();
+  else if (d.act === 'fitbit-connecter') connecterFitbit();
+  else if (d.act === 'fitbit-sync') syncFitbit();
+  else if (d.act === 'fitbit-deconnecter') { if (confirm('Déconnecter Fitbit ? Les données déjà récupérées sont conservées.')) deconnecterFitbit(); }
   else if (d.act === 'deconnexion') sb.auth.signOut();
   else if (d.act === 'export') {
     const a = document.createElement('a');
@@ -513,6 +629,7 @@ document.addEventListener('submit', (ev) => {
   // Une seule saisie par jour et par type : la nouvelle complète l'ancienne.
   const ancien = etat[type].find((y) => y.d === x.d);
   const fusion = Object.assign({}, ancien, x);
+  delete fusion.src; // une valeur corrigée à la main n'est plus considérée comme venant de Fitbit
   etat[type] = etat[type].filter((y) => y.d !== x.d).concat(fusion);
   empiler(type, x.d, fusion); sauver(); rendre(); synchroniser();
 });
@@ -522,7 +639,8 @@ if (sb) {
     session = s;
     majBadge();
     if (onglet === 'donnees' && evenement !== 'TOKEN_REFRESHED') rendre(false);
-    if (s) setTimeout(synchroniser, 0); // jamais d'appel à la base dans ce rappel lui-même
+    if (s) setTimeout(() => { synchroniser(); demarrerFitbit(); }, 0); // jamais d'appel à la base dans ce rappel lui-même
+    else fitbit.demarre = false;
   });
   window.addEventListener('online', synchroniser);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) synchroniser(); });
