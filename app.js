@@ -355,7 +355,8 @@ const QUETES_SEMAINE = [
   { id: 'ali:cuisine', l: 'Cuisiner en avance (riz, pâtes, poulet)', p: 20 },
 ];
 const RECOMPENSES = [
-  { id: 'wow', l: '1 heure de WoW', c: 60 },
+  { id: 'wow', l: '1 heure de WoW', c: 50 },
+  { id: 'wow2', l: 'Créneau WoW de 2 heures', c: 100 },
   { id: 'wow-soiree', l: 'Soirée WoW complète', c: 200 },
   { id: 'repas', l: 'Repas plaisir', c: 250 },
   { id: 'sortie', l: 'Sortie ou resto à deux', c: 400 },
@@ -738,6 +739,18 @@ const VUES = {
       const gain = Object.values(hier.faites || {}).reduce((t, p) => t + p, 0);
       h += `<section class="carte"><h2>Bilan d'hier</h2><p class="sous">${gain} points gagnés${hier.perte ? ` · ${hier.perte} points perdus pour les quêtes ratées` : ' · aucune pénalité'}${hier.faites['bonus:parfait'] ? ' · journée parfaite' : ''}</p></section>`;
     }
+
+    const gainJour = Object.values(e.faites).reduce((t, p) => t + p, 0);
+    const [wow1, wow2] = ['wow', 'wow2'].map((id) => RECOMPENSES.find((r) => r.id === id));
+    h += `<section class="carte"><h2>WoW du jour <span class="compte">${gainJour} sur ${wow2.c}</span></h2>
+      <div class="jauge" role="img" aria-label="${gainJour} points gagnés aujourd'hui sur ${wow2.c}"><i style="width:${Math.min(100, gainJour / wow2.c * 100)}%"></i></div>
+      <p class="sous">${gainJour >= wow2.c ? 'Tes quêtes du jour paient un créneau de 2 heures.'
+        : gainJour >= wow1.c ? `Tes quêtes du jour paient 1 heure. Encore ${wow2.c - gainJour} points pour le créneau de 2 heures.`
+        : `Encore ${wow1.c - gainJour} points aujourd'hui pour payer 1 heure, ${wow2.c - gainJour} pour le créneau de 2 heures.`}</p>
+      <div class="actions">
+        <button class="btn" data-achat="wow" ${b.pieces < wow1.c ? 'disabled' : ''}>1 h · ${wow1.c} points</button>
+        <button class="btn principal" data-achat="wow2" ${b.pieces < wow2.c ? 'disabled' : ''}>2 h · ${wow2.c} points</button>
+      </div></section>`;
 
     const qs = quetesDu(auj);
     h += `<section class="carte"><h2>Quêtes du jour <span class="compte">${qs.filter((q) => e.faites[q.id]).length} sur ${qs.length}</span></h2><p class="sous">${auj < etat.profil.debut
