@@ -404,6 +404,33 @@ function bilanJeu() {
   return { xp, pieces: Math.max(0, xp - sorties), cat, niveau, titre: TITRES.filter(([n]) => n <= niveau).pop()[1] };
 }
 
+function carteNiveau(b, pied = '') {
+  const bas = seuil(b.niveau), haut = seuil(b.niveau + 1), part = (b.xp - bas) / (haut - bas), tour = 2 * Math.PI * 26;
+  return `<section class="heros">
+    <div class="heros-haut">
+      <svg class="anneau" viewBox="0 0 64 64" width="72" height="72" role="img" aria-label="${Math.round(part * 100)} % du chemin vers le niveau ${b.niveau + 1}">
+        <circle cx="32" cy="32" r="26" class="piste"/>
+        <circle cx="32" cy="32" r="26" class="arc" stroke-dasharray="${(part * tour).toFixed(1)} ${tour.toFixed(1)}" transform="rotate(-90 32 32)"/>
+        <text x="32" y="39" text-anchor="middle">${b.niveau}</text>
+      </svg>
+      <div><p class="heros-sur">Niveau ${b.niveau}</p><h2>${esc(b.titre)}</h2>
+        <p class="heros-sous">${nb(b.xp, 0)} / ${nb(haut, 0)} points</p></div>
+    </div>
+    <div class="heros-stats">
+      <div><b>${nb(b.pieces, 0)}</b><span>points à dépenser</span></div>
+      <div><b>${serie()}</b><span>journées parfaites d'affilée</span></div>
+    </div>${pied}</section>`;
+}
+
+let minuterieToast = 0;
+function toast(texte, fete) {
+  const t = document.getElementById('toast');
+  t.textContent = texte;
+  t.className = 'toast vu' + (fete ? ' fete' : '');
+  clearTimeout(minuterieToast);
+  minuterieToast = setTimeout(() => { t.className = 'toast' + (fete ? ' fete' : ''); }, fete ? 3500 : 1800);
+}
+
 // Clôt les journées passées : validations automatiques, puis pénalité des quêtes obligatoires ratées.
 // Aucune pénalité avant la date de début du plan, et jamais plus que les points disponibles.
 function cloturer() {
@@ -439,12 +466,20 @@ function faiteCetteSemaine(id) {
   return e ? e.d : null;
 }
 
+let queteAnimee = null;
 function basculerQuete(id) {
   const auj = aujourdhui(), e = jourJeu(auj);
   const q = quetesDu(auj).find((x) => x.id === id) || QUETES_SEMAINE.find((x) => x.id === id);
   if (!q) return;
+  const avant = bilanJeu().niveau, parfaitAvant = !!e.faites['bonus:parfait'];
   if (e.faites[id]) delete e.faites[id]; else e.faites[id] = q.p;
-  majJour(e); ecrireJeu(e); sauver(); rendre(false); synchroniser();
+  majJour(e); ecrireJeu(e); sauver();
+  queteAnimee = id; rendre(false); queteAnimee = null;
+  const apres = bilanJeu();
+  if (apres.niveau > avant) toast(`Niveau ${apres.niveau} atteint : ${apres.titre}`, true);
+  else if (e.faites['bonus:parfait'] && !parfaitAvant) toast(`Journée parfaite : +${q.p} et +${BONUS_PARFAIT} points`, true);
+  else if (e.faites[id]) toast(`+${q.p} points`);
+  synchroniser();
 }
 
 function acheter(id) {
@@ -453,6 +488,7 @@ function acheter(id) {
   const e = jourJeu(aujourdhui());
   e.achats.push({ id: r.id, c: r.c });
   ecrireJeu(e); sauver(); rendre(false); synchroniser();
+  toast(`Récompense débloquée : ${r.l}`, true);
 }
 
 function remplirDemoJeu() {
@@ -503,6 +539,7 @@ function finirCourse(quoi) {
   const e = jourJeu(auj);
   e.faites['mai:courses'] = POINTS_COURSES;
   ecrireJeu(e); empilerReglages(); sauver(); rendre(false); synchroniser();
+  toast(`Course validée : +${POINTS_COURSES} points`);
 }
 
 // ---------- Graphique ----------
@@ -602,9 +639,7 @@ const VUES = {
       <button class="btn" data-aller="seance">Noter ma séance</button></div></section>`;
 
     const bj = bilanJeu(), qj = quetesDu(auj), ej = jourJeu(auj), rc = rappelCourses();
-    h += `<section class="carte"><h2>Niveau ${bj.niveau} · ${esc(bj.titre)}</h2>
-      <p class="sous">${qj.filter((q) => ej.faites[q.id]).length} quêtes du jour validées sur ${qj.length} · ${nb(bj.pieces, 0)} points à dépenser</p>
-      <div class="actions"><button class="btn" data-onglet="quetes">Voir mes quêtes</button></div></section>`;
+    h = carteNiveau(bj, `<button class="btn" data-onglet="quetes">${qj.filter((q) => ej.faites[q.id]).length} quêtes du jour validées sur ${qj.length}</button>`) + h;
     if (rc.du) h += `<section class="carte"><h2>Rappel courses</h2><p>${esc(rc.txt)}</p>
       <div class="actions"><button class="btn" data-onglet="courses">Ouvrir la liste</button></div></section>`;
 
@@ -690,19 +725,13 @@ const VUES = {
   quetes() {
     const auj = aujourdhui(), e = jourJeu(auj);
     if (majJour(e) || !etat.jeu.some((x) => x.d === auj)) { ecrireJeu(e); sauver(); setTimeout(synchroniser, 0); }
-    const b = bilanJeu(), bas = seuil(b.niveau), haut = seuil(b.niveau + 1), sr = serie();
-    const ligne = (q, fait, o = {}) => `<li><button class="quete" ${o.attr || `data-quete="${q.id}"`} aria-pressed="${!!fait}" ${o.verrou ? 'disabled' : ''}>
+    const b = bilanJeu();
+    const ligne = (q, fait, o = {}) => `<li><button class="quete${q.id === queteAnimee ? ' pop' : ''}" ${o.attr || `data-quete="${q.id}"`} aria-pressed="${!!fait}" ${o.verrou ? 'disabled' : ''}>
       <span class="case" aria-hidden="true">${fait ? '✓' : ''}</span>
       <span class="ql">${esc(q.l)}${o.info ? `<span class="h">${esc(o.info)}</span>` : ''}</span>
       <span class="qp">+${q.p}</span></button></li>`;
 
-    let h = `<section class="carte"><h2>Niveau ${b.niveau} · ${esc(b.titre)}</h2>
-      <div class="jauge" role="img" aria-label="Progression vers le niveau ${b.niveau + 1}"><i style="width:${(b.xp - bas) / (haut - bas) * 100}%"></i></div>
-      <p class="sous">${nb(b.xp, 0)} points gagnés · niveau ${b.niveau + 1} à ${nb(haut, 0)}</p>
-      <div class="tuiles" style="margin-top:10px">
-        <div class="tuile"><div class="nom">Points à dépenser</div><div class="val">${nb(b.pieces, 0)}</div></div>
-        <div class="tuile"><div class="nom">Journées parfaites d'affilée</div><div class="val">${sr}</div></div>
-      </div></section>`;
+    let h = carteNiveau(b);
 
     const hier = etat.jeu.find((x) => x.d === decalerJour(auj, -1));
     if (hier && hier.clos) {
@@ -711,13 +740,13 @@ const VUES = {
     }
 
     const qs = quetesDu(auj);
-    h += `<section class="carte"><h2>Quêtes du jour</h2><p class="sous">${auj < etat.profil.debut
+    h += `<section class="carte"><h2>Quêtes du jour <span class="compte">${qs.filter((q) => e.faites[q.id]).length} sur ${qs.length}</span></h2><p class="sous">${auj < etat.profil.debut
       ? `Échauffement : aucune pénalité avant le ${fr(etat.profil.debut)}.`
       : 'Une quête obligatoire ratée coûte la moitié de ses points.'} Toutes les obligatoires validées : +${BONUS_PARFAIT}.</p>`;
     for (const [c, nom] of Object.entries(CATS)) {
       const lot = qs.filter((q) => q.id.startsWith(c + ':'));
       if (!lot.length) continue;
-      h += `<h3 class="cat">${nom}</h3><ul class="quetes">` + lot.map((q) => {
+      h += `<h3 class="cat c-${c}">${nom}</h3><ul class="quetes c-${c}">` + lot.map((q) => {
         const fait = !!e.faites[q.id];
         if (q.aller) return ligne(q, fait, { attr: `data-aller="${q.aller}"`, info: fait ? 'Validée par ta saisie' : 'Se valide en faisant la saisie' });
         if (q.etatAuto != null) return ligne(q, fait, { verrou: true, info: 'Validée par Fitbit' });
@@ -726,7 +755,7 @@ const VUES = {
     }
     h += '</section>';
 
-    h += '<section class="carte"><h2>Quêtes de la semaine</h2><p class="sous">À faire une fois entre lundi et dimanche, sans pénalité.</p><ul class="quetes">'
+    h += '<section class="carte"><h2>Quêtes de la semaine <span class="compte">' + QUETES_SEMAINE.filter((q) => faiteCetteSemaine(q.id)).length + ' sur ' + QUETES_SEMAINE.length + '</span></h2><p class="sous">À faire une fois entre lundi et dimanche, sans pénalité.</p><ul class="quetes">'
       + QUETES_SEMAINE.map((q) => {
         const jour = faiteCetteSemaine(q.id);
         return ligne(q, !!jour, jour && jour !== auj ? { verrou: true, info: `Validée ${fr(jour, true)}` } : {});
@@ -805,6 +834,7 @@ function resume(x) {
 }
 
 function rendre(haut = true) {
+  vue.classList.toggle('entre', haut);
   VUES[onglet]();
   for (const b of document.querySelectorAll('.nav button')) {
     if (b.dataset.onglet === (['planning', 'courses', 'donnees'].includes(onglet) ? 'plus' : onglet)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
