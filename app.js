@@ -529,7 +529,8 @@ const VUES = {
         <div class="actions"><button class="btn principal" data-act="fitbit-connecter">Connecter Fitbit</button></div>`
         : `<p>Fitbit connecté</p><p class="sous" id="etat-fitbit">${esc(fitbit.enCours ? 'Récupération en cours…' : fitbit.msg)}</p>
         <div class="actions"><button class="btn" data-act="fitbit-sync">Récupérer maintenant</button>
-        <button class="btn" data-act="fitbit-deconnecter">Déconnecter Fitbit</button></div>`}</section>`;
+        <button class="btn" data-act="fitbit-deconnecter">Déconnecter Fitbit</button></div>`}</section>
+      <p class="sous"><a href="confidentialite.html">Règles de confidentialité</a> · <a href="conditions.html">Conditions d'utilisation</a></p>`;
   },
 };
 

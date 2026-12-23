@@ -39,6 +39,7 @@ body {
 }
 h1, h2, h3, p { margin: 0; }
 button, input, select, textarea { font: inherit; color: inherit; }
+a { color: var(--accent); }
 
 .entete {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
