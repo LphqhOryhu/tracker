@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Suivi volley</title>
+<meta name="theme-color" content="#257de0">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="entete">
+  <h1 id="titre">Suivi volley</h1>
+  <span id="badge" class="badge" role="status"></span>
+</header>
+
+<main id="vue" class="vue"></main>
+
+<nav class="nav" aria-label="Navigation principale">
+  <button data-onglet="accueil">Accueil</button>
+  <button data-onglet="saisie">Saisie</button>
+  <button data-onglet="courbes">Courbes</button>
+  <button data-onglet="planning">Planning</button>
+  <button data-onglet="donnees">Données</button>
+</nav>
+
+<script src="vendor/supabase.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
